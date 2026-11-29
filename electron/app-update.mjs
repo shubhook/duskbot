@@ -88,6 +88,26 @@ export function storedBucket(file, random = Math.random) {
   try { writeFileSync(file, JSON.stringify({ bucket })); } catch { /* a new one next launch */ }
   return bucket;
 }
+/** the signed policy as the updater reads it, for anything else that would tell of a release (electron/update-notice.mjs):
+ * `held(version)` reads the newest policy and says why it holds that version back from this install, or null */
+export function createPolicyGuard({ fetchImpl = fetch, keys = RELEASE_KEYS, sources = POLICY_SOURCES, bucket, serverRuns = () => null }) {
+  let policy = null, mine = null;
+  /** the newest signed policy any source gives; one that fails or is older than the one held changes nothing */
+  async function refresh() {
+    for (const url of sources) {
+      try {
+        const answer = await fetchImpl(url, { signal: AbortSignal.timeout(15_000), cache: "no-store" });
+        if (!answer.ok) { await answer.body?.cancel?.().catch(() => {}); continue; }
+        const text = await answer.text();
+        const found = text.length <= 64 * 1024 ? verifiedPolicy(JSON.parse(text), keys) : null;
+        if (found && found.serial > (policy?.serial ?? 0)) policy = found;
+        if (found) return;
+      } catch { /* the next source */ }
+    }
+  }
+  const holds = (version) => policyHolds(policy, version, () => (mine ??= bucket()), serverRuns);
+  return { refresh, holds, async held(version) { await refresh(); return holds(version); } };
+}
 export const QUIET_IDLE_MS = 10 * 60_000;
 /** the idle wait once the app's own linked server already runs the downloaded version: the two should not stay apart */
 export const SKEWED_IDLE_MS = 2 * 60_000;
@@ -383,22 +403,8 @@ export function createAppUpdater({ current, arch, dir, fetchImpl = fetch, keys =
     return { version: release.version, sums };
   }
 
-  let policy = null, heldBack = null, myBucket = null;
-  const bucketOf = () => (myBucket ??= bucket());
-  /** the newest signed policy any source gives; one that fails or is older than the one held changes nothing */
-  async function refreshPolicy() {
-    for (const url of policySources) {
-      try {
-        const answer = await fetchImpl(url, { signal: AbortSignal.timeout(15_000), cache: "no-store" });
-        if (!answer.ok) { await answer.body?.cancel?.().catch(() => {}); continue; }
-        const text = await answer.text();
-        const found = text.length <= 64 * 1024 ? verifiedPolicy(JSON.parse(text), keys) : null;
-        if (found && found.serial > (policy?.serial ?? 0)) policy = found;
-        if (found) return;
-      } catch { /* the next source */ }
-    }
-  }
-  const holds = (version) => policyHolds(policy, version, bucketOf, serverRuns);
+  let heldBack = null;
+  const { refresh: refreshPolicy, holds } = createPolicyGuard({ fetchImpl, keys, sources: policySources, bucket, serverRuns });
 
   async function run() {
     if (ready) { await refreshPolicy(); return ready; }

@@ -100,7 +100,7 @@ function recordOf(m: RawMachine, setup: MachineRecord["setup"]): MachineRecord {
   const state = m.state === "running" && !m.ready ? "starting" : LIFECYCLE[m.state] ?? "starting";
   const cloud = m.metadata["omb.cloud"];
   return { id: m.id, state, cloudId: cloud && CLOUD_ID.test(cloud) ? cloud : null, scope: m.metadata["omb.scope"] ?? null, type: `${m.vcpus}x${m.memMiB}`,
-    stoppedAt: asleep ? m.updatedAt : null, setup, createdAt: m.createdAt };
+    stoppedAt: asleep ? m.updatedAt : null, setup, createdAt: m.createdAt, detail: `${m.state}${m.operationId ? ` ${m.operationId}` : ""}` };
 }
 function serverOf(m: RawMachine): ProviderServer {
   const states: Record<string, ProviderServer["state"]> = { creating: "creating", starting: "starting", resuming: "starting", running: "running", stopping: "stopping",
@@ -351,7 +351,7 @@ export function createInstaboxProvider(options: InstaboxProviderOptions): Machin
     async inventory() { return (await list([scoped])).filter(mine).map(m => recordOf(m, (m.metadata["omb.setup"] ?? null) as MachineRecord["setup"])); },
     async listed(serverId) { return (await list([])).some(m => m.id === serverId); },
     async origin(serverId) { checkId(serverId); return publish(serverId); },
-    async power(serverId, action) {
+    async power(serverId, action, options = {}) {
       const m = await get(serverId);
       if (!m) throw new InstaboxError(404, "not_found");
       try {
@@ -362,7 +362,10 @@ export function createInstaboxProvider(options: InstaboxProviderOptions): Machin
           await call("POST", `/v1/machines/${serverId}/suspend`, { body: {}, idempotent: true });
           return;
         }
-        if (m.state === "suspended") await call("POST", `/v1/machines/${serverId}/resume`, { body: {}, idempotent: true });
+        // a start on a paused machine resumes it, or boots it fresh when its programs cannot be brought back: asked again
+        // for a resume that did not take, that is the one that never leaves the person waiting
+        if (m.state === "suspended" && !options.fresh) await call("POST", `/v1/machines/${serverId}/resume`, { body: {}, idempotent: true });
+        else if (m.state === "suspended") await call("POST", `/v1/machines/${serverId}/start`, { body: {}, idempotent: true });
         else if (m.state === "stopped" || m.state === "error") await call("POST", `/v1/machines/${serverId}/start`, { body: {}, idempotent: true });
       } catch (error) {
         // another operation runs on it: on its way, not a failure

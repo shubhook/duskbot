@@ -13,6 +13,8 @@ export interface MachineRecord {
   stoppedAt: number | null;
   setup: "pending" | "running" | "done" | "failed" | null;
   createdAt: number | null;
+  /** the provider's own word for its state and the operation under way, for logs only */
+  detail?: string;
 }
 export interface MachineCommandResult { ok: boolean; exitCode: number | null; stdout: string }
 export interface MachineDeletion { id: string; status: "pending" | "processing" | "blocked" | "completed" }

@@ -56,7 +56,7 @@ export async function homeFixture(options: { costProfile?: ProviderCostProfile; 
   const disk = { free: 1024 ** 4 };
   const backups = createBackupStore({ dir: join(dataDir, "managed-backups"), now, freeBytes: () => disk.free });
   const workspaces = { register: vi.fn(() => "workspace-1"), lastReportAt: vi.fn(() => null), remove: vi.fn() };
-  const service = createCloudsService({ dataDir, now, home, ...(options.entitlements ? { entitlements: options.entitlements } : {}), ...(options.linkGrant ? { linkGrant: options.linkGrant } : {}), sealer: createSealer(Buffer.alloc(32, 7)), workspaces,
+  const make = () => createCloudsService({ dataDir, now, home, ...(options.entitlements ? { entitlements: options.entitlements } : {}), ...(options.linkGrant ? { linkGrant: options.linkGrant } : {}), sealer: createSealer(Buffer.alloc(32, 7)), workspaces,
     providers: { dedicated: createFakeCloudProvider(), pool: { ...createFakeCloudProvider(), suspend: async () => {}, resume: async () => {} } },
     config: { adminOrigin: "https://admin.example.test", dashboardUrl: "https://dash.example.test", image: "ghcr.io/example/home:1", poolQuota: (_k, spec, botComputers) => ({ ...spec, netMbps: 1, pids: 1, botComputers }) },
     managed: createManagedCloud({ provider, backups, audit, kinds: ["shared_s", "shared_m", "dedicated"], backupSecret: BACKUP_SECRET,
@@ -66,6 +66,7 @@ export async function homeFixture(options: { costProfile?: ProviderCostProfile; 
       alert: entry => { if (entry.action.startsWith("outage_")) outages.push({ action: entry.action, reason: entry.reason, key: entry.detail?.key, title: entry.detail?.title }); },
       entitlement: cloud => entitlementOf(subscriptions, cloud, at),
       notify: (cloud, kind, when, link) => notices.push({ cloudId: cloud.id, kind, at: when, ...(link ? { link } : {}) }) }) });
+  let service = make();
   cleanup.push(() => service.close());
   function subscribe(c: StoredCloud) {
     const sub = { id: `sub_${c.id}`, accountId: c.accountId, cloudId: c.id, status: "active", currentPeriodEnd: at + 30 * DAY_MS, currentPeriodStart: at, updatedAt: at, lastEventAt: at } as unknown as StoredSubscription;
@@ -89,6 +90,9 @@ export async function homeFixture(options: { costProfile?: ProviderCostProfile; 
     await settle(c, x => x.status === "sleeping", 60, 5 * 60_000);
   }
   return { api, provider, service, home, power, update, subscriptions, notices, alerts, outages, audit, backups, disk, dataDir, paid, settle, asleep, workspaces,
-    advance(ms: number) { at += ms; }, now };
+    advance(ms: number) { at += ms; }, now,
+    /** the account service restarted on the same data (a deploy): the next service, after this one closed */
+    reopen() { service.close(); service = make(); cleanup.push(() => service.close()); return service; },
+    get svc() { return service; } };
 }
 

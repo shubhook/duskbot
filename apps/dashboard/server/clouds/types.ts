@@ -27,7 +27,8 @@ export interface CloudProvider {
   find(cloudId: string): Promise<ProviderServer | null>;
   create(input: CreateServerInput): Promise<ProviderServer>;
   status(serverId: string): Promise<ProviderServer>;
-  power(serverId: string, action: PowerAction): Promise<void>;
+  /** `fresh`: a start asked again for a machine that still reads as paused, which may boot it fresh rather than wait */
+  power(serverId: string, action: PowerAction, options?: { fresh?: boolean }): Promise<void>;
   /** stops a suspended machine without relying on guest cooperation */
   suspend?(serverId: string, reason: string): Promise<void>;
   /** dedicated servers must be off; pool quotas can change live */

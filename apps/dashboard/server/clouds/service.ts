@@ -75,7 +75,7 @@ interface State { v: 1; clouds: StoredCloud[] }
  *  enough to stay gentle on the shared box (each backup streams through a small buffer) and on the provider's start limits */
 const UPKEEP_CONCURRENCY = 4;
 const UPKEEP_STEP_WAIT_MS = 20_000;
-const PAIR_RETRY_MS = [15_000, 30_000, 60_000, 120_000];
+const PAIR_RETRY_MS = [15_000, 30_000, 60_000, 120_000], PAIR_SLOW_RETRY_MS = [3_000, 15_000, 30_000, 60_000, 120_000];
 /** InstaBox bills /data while a machine sleeps and creates every size with 20 GiB (GET /v1/usage machineSpecs, 2026-11-24);
  *  a managed home gets that whatever its plan, and one set up larger keeps its disk */
 const MANAGED_DISK_GB = 20;
@@ -168,7 +168,9 @@ export function createCloudsService(options: CloudsServiceOptions): CloudsServic
     } catch (error) {
       const cause = homeFailure(error), tries = (refused?.tries ?? 0) + 1;
       if (refused?.cause !== cause) console.warn(`clouds: pairing with cloud ${c.id} failed (${cause})`);
-      pairRefusals.set(c.id, { cause, tries, until: now() + PAIR_RETRY_MS[Math.min(tries - 1, PAIR_RETRY_MS.length - 1)]! });
+      // a home that only timed out (one just woken is often slow on its first request) is asked again soon
+      const waits = cause === "timeout" || cause === "network" ? PAIR_SLOW_RETRY_MS : PAIR_RETRY_MS;
+      pairRefusals.set(c.id, { cause, tries, until: now() + waits[Math.min(tries - 1, waits.length - 1)]! });
       throw new CloudError(503, "cloud_unreachable", "Your cloud did not answer. Try again in a minute.");
     }
     if (refused) { console.warn(`clouds: pairing with cloud ${c.id} works again after ${refused.tries} failed tries (${refused.cause})`); pairRefusals.delete(c.id); }
@@ -533,5 +535,9 @@ export function createCloudsService(options: CloudsServiceOptions): CloudsServic
     close() { closed = true; hurried.clear(); clearInterval(timer); store.close(); managed?.close(); unlock(); },
   };
   const timer = setInterval(kick, 15_000); timer.unref();
+  // a wake a restart cut off (a deploy mid-wake) is followed at once, not from the next 15 s pass
+  for (const c of store.state.clouds) {
+    if (c.backend && c.wantPower === "on" && c.status !== "running" && c.wakeRequestedAt !== undefined && now() - c.wakeRequestedAt < 10 * 60_000) hurry(c.id);
+  }
   return service;
 }

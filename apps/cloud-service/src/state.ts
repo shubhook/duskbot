@@ -46,6 +46,8 @@ export interface HomeLifecycleState {
   wakeBy?: "webhook" | "client" | null;
   /** the current wake's failure was counted already */
   wakeFailureNoted?: boolean;
+  /** starts asked again for one wake while the machine still read as stopped */
+  wakeAgain?: number;
   /** the entitlement refresh failing: its cause as one token (home-client `homeFailure`), since when, how many tries,
    *  when it goes again and whether the operator was alerted (one alert per incident) */
   entitleProblem?: { cause: string; since: number; tries: number; retryAt: number; alerted: boolean } | null;

@@ -179,6 +179,11 @@ export class StartHeldError extends RetryableCloudError {
 
 /** how long a start the provider accepted may still read as stopped before it is asked again */
 export const WAKE_SETTLE_MS = 60_000;
+/** a woken home not answering yet is looked at again this soon, for up to WAKE_PATIENCE_MS after its start */
+export const WAKE_LOOK_MS = 3_000;
+export const WAKE_PATIENCE_MS = 10 * MINUTE;
+/** a person's wake whose start the provider failed (a 5xx, a timeout) is asked for again this soon */
+export const WAKE_RETRY_MS = 5_000;
 
 export function createLifecycle(deps: LifecycleDeps) {
   const { provider, image, settings, audit, now } = deps;
@@ -278,7 +283,9 @@ export function createLifecycle(deps: LifecycleDeps) {
       const refusedByProvider = error instanceof ProviderLimitError || error instanceof ProviderBusyError || error instanceof ProviderError && error.status < 500;
       if (deps.spend && refusedByProvider) spendNote(c, extra ? { e: "extra", cents: -(worst + extraCents), why: "refused" } : { e: "settle", cents: worst, void: true });
       if (error instanceof ProviderLimitError) { if (error.info.nextStartAt !== null) deps.starts?.block(error.info.nextStartAt); }
-      else if (!(error instanceof ProviderBusyError) && !(error instanceof ProviderPausedError) && noteFailure(m, now(), rails)) breakerOpened(c, m);
+      // a person's wake the provider failed to take (a 5xx, a timeout) is asked again in seconds: those are not counted as
+      // starts that failed to come up, or a short provider blip would hold their next tries minutes apart
+      else if (!(error instanceof ProviderBusyError) && !(error instanceof ProviderPausedError) && !(kind === "wake" && error instanceof RetryableCloudError) && noteFailure(m, now(), rails)) breakerOpened(c, m);
       deps.save(c);
       throw error;
     }
@@ -1005,10 +1012,15 @@ export function createLifecycle(deps: LifecycleDeps) {
         const intent = wanted && c.wakeRequestedAt !== undefined && now() - c.wakeRequestedAt < 5 * MINUTE;
         if (intent) deps.sleepPolicy.observe(m, c.wakeRequestedAt!, b.wakeBy === "webhook" ? "connector" : "user");
         if (intent) b.wakeBy = null;
-        try { await start(c, intent ? "wake" : due ? "routine" : "wake", () => provider.power(c.serverId!, "on"), due ? plan!.latest : null); }
+        const asking = b.wakeStartedAt !== null;
+        try { await start(c, intent ? "wake" : due ? "routine" : "wake", () => provider.power(c.serverId!, "on", asking ? { fresh: true } : {}), due ? plan!.latest : null); }
         catch (error) { if (error instanceof ProviderPausedError) providerPaused(c, error); throw error; }
-        b.wakeStartedAt = now(); b.wakeFailureNoted = false; c.wantPower = "on";
-        log(c, "wake", intent ? "owner" : "reconciler", due ? "routine_due" : "asked");
+        // asked again: the provider took the last start and still reads the machine as stopped (seen 2026-11-27: 17 starts
+        // over 20 minutes for one wake). each such start is logged with the provider's word, and the operator hears once
+        const again = asking ? (b.wakeAgain ?? 0) + 1 : 0;
+        if (again === 3) opsAlert(c, "wake_stuck", s.detail ?? "stopped", `cloud ${c.id}: its machine still reads as stopped after its wake and 3 more starts (${s.detail ?? "stopped"})`);
+        b.wakeStartedAt = now(); b.wakeFailureNoted = false; c.wantPower = "on"; b.wakeAgain = again;
+        log(c, "wake", intent ? "owner" : "reconciler", due ? "routine_due" : "asked", again ? { again, provider: s.detail ?? null } : undefined);
         b.wokeFor = !intent && due ? "routine" : "person";
         deps.save(c); return;
       }
@@ -1049,7 +1061,8 @@ export function createLifecycle(deps: LifecycleDeps) {
       }
       noteHealthy(memory(c)); b.wakeFailureNoted = false;
       await entitle(c, true);
-      log(c, "awake", "reconciler", "healthy", { ms: b.wakeStartedAt === null ? null : now() - b.wakeStartedAt });
+      log(c, "awake", "reconciler", "healthy", { ms: b.wakeStartedAt === null ? null : now() - b.wakeStartedAt, ...(b.wakeAgain ? { again: b.wakeAgain } : {}) });
+      b.wakeAgain = 0;
       c.status = "running"; c.powerSince = now(); b.wakeStartedAt = null; b.pausedSeenAt = null; providerResumed(c); b.sleptAt = null; b.sleepReason = null; b.lastPowerAt = now(); b.leaseAt = now();
       await provider.lease(c.serverId, settings.leaseSeconds);
       deps.save(c);
@@ -1278,6 +1291,12 @@ export function createLifecycle(deps: LifecycleDeps) {
       if (error instanceof ProviderPausedError) return now() + 2 * MINUTE;
       if (!(error instanceof ProviderLimitError)) {
         if (b.limitStreak) { b.limitStreak = 0; deps.save(c); }
+        // a home still coming up after its wake is waited for, looked at every few seconds: never the doubling backoff,
+        // which left a person's wake that missed the first 90 s waiting minutes for the next look
+        if (b.wakeStartedAt !== null && now() - b.wakeStartedAt < WAKE_PATIENCE_MS && c.status !== "provisioning") return now() + WAKE_LOOK_MS;
+        // the same for a person's wake the provider failed to start (a 5xx, a timeout): asked again in seconds
+        if (b.wakeStartedAt === null && c.wantPower === "on" && c.wakeRequestedAt !== undefined && now() - c.wakeRequestedAt < WAKE_PATIENCE_MS
+          && (c.status === "sleeping" || c.status === "stopped") && error instanceof RetryableCloudError) return now() + WAKE_RETRY_MS;
         // a provider outage during a first setup waits it out (30 s doubling to 15 minutes) for up to SETUP_PATIENCE_MS
         if (c.status === "provisioning" && error instanceof RetryableCloudError && now() - (b.setupSince ?? c.provisionedAt ?? c.createdAt) < SETUP_PATIENCE_MS) {
           b.setupRetries = (b.setupRetries ?? 0) + 1; deps.save(c);

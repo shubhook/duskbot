@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LAST_CONVERSATION_KEY } from "@/lib/last-conversation";
-import { chatSnapshotPath, SESSION_PATH, startBootReads, takeBootRead } from "./boot-reads";
+import { BOOT_READ_MS, chatSnapshotPath, SESSION_PATH, startBootReads, takeBootRead } from "./boot-reads";
 
 afterEach(() => { vi.unstubAllGlobals(); takeBootRead(SESSION_PATH); });
 
@@ -19,5 +19,20 @@ describe("the reads a page starts as it loads", () => {
   it("drops a read nobody took soon, so a late reader asks the server again", () => {
     startBootReads(vi.fn(async () => new Response("{}")) as unknown as typeof fetch, 1_000);
     expect(takeBootRead(SESSION_PATH, 1_000 + 16_000)).toBeUndefined();
+  });
+
+  it("gives up on a read that never answers, so the page reads again and says so instead of loading for good", async () => {
+    vi.useFakeTimers();
+    try {
+      const hung = vi.fn((_path: string, init?: RequestInit) => new Promise<Response>((_done, fail) => {
+        init?.signal?.addEventListener("abort", () => fail(init.signal!.reason));
+      }));
+      startBootReads(hung as unknown as typeof fetch, 1_000);
+      const chat = takeBootRead(chatSnapshotPath(""), 1_000)!;
+      takeBootRead(SESSION_PATH, 1_000)?.catch(() => {});
+      const settled = chat.then(() => "answered", () => "gave up");
+      await vi.advanceTimersByTimeAsync(BOOT_READ_MS + 1);
+      expect(await settled).toBe("gave up");
+    } finally { vi.useRealTimers(); }
   });
 });

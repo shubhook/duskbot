@@ -364,6 +364,21 @@ it("never ends, schedules the destruction of or flags a payment problem on App R
   expect(c.ended).toBe(true);
 });
 
+it("asks a home whose pairing only timed out again after 3 s, not 15: a just-woken home is often slow on its first request", async () => {
+  const f = fixture(), c = f.order();
+  f.service.activate(c.id, "sub", dedicatedPlan); await f.ready(c);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.home.pair.mockRejectedValueOnce(Object.assign(new Error("Cloud home request failed."), { kind: "timeout" }));
+  await expect(f.service.pair("a", c.id)).rejects.toMatchObject({ status: 503, code: "cloud_unreachable" });
+  f.home.pair.mockResolvedValue({ code: "ABCD-EFGH-JKLM", expiresAt: f.now() + 300_000 });
+  f.advance(2_999);
+  await expect(f.service.pair("a", c.id)).rejects.toMatchObject({ status: 503 });
+  f.advance(1);
+  expect(await f.service.pair("a", c.id)).toMatchObject({ code: "ABCD-EFGH-JKLM" });
+  expect(warn.mock.calls.flat().filter(line => String(line).includes("pairing with cloud"))[0]).toBe(`clouds: pairing with cloud ${c.id} failed (timeout)`);
+  warn.mockRestore();
+});
+
 it("answers a home's pairing refusal with 503, logs its cause once and waits before asking the home again", async () => {
   const f = fixture(), c = f.order();
   f.service.activate(c.id, "sub", dedicatedPlan); await f.ready(c);

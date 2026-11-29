@@ -5,6 +5,9 @@ import { readLastConversation } from "@/lib/last-conversation";
 export const MESSAGE_PAGE_SIZE = 200;
 export const SESSION_PATH = "/api/auth/session";
 const KEPT_MS = 15_000;
+/** as long as the store's own snapshot read waits: the store opens its live stream only once the chat read settles, so
+ *  one that never answered (a home restarted under it) left the page on its loading cover for good (2026-11-28) */
+export const BOOT_READ_MS = 30_000;
 
 export function chatSnapshotPath(selected: string): string {
   return `/api/bots?messages=${MESSAGE_PAGE_SIZE}&selected=${encodeURIComponent(selected)}`;
@@ -13,8 +16,11 @@ export function chatSnapshotPath(selected: string): string {
 const reads = new Map<string, { at: number; response: Promise<Response> }>();
 
 function startRead(path: string, init: RequestInit, fetchImpl: typeof fetch, now: number): void {
-  const response = fetchImpl(path, init);
-  response.catch(() => {});
+  // a timer rather than AbortSignal.timeout, so it stops once the read settles (and a test's fake clock moves it)
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(new DOMException("The boot read timed out.", "TimeoutError")), BOOT_READ_MS);
+  const response = fetchImpl(path, { ...init, signal: stop.signal });
+  response.then(() => clearTimeout(timer), () => clearTimeout(timer));
   reads.set(path, { at: now, response });
 }
 

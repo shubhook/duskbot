@@ -24,7 +24,7 @@ export async function startFakeInstaboxApi(options: { now?: () => number; key?: 
   const idem = new Map<string, unknown>();
   const queued = new Map<string, () => void>();
   let queueStarts = false;
-  let failNext = 0, limitNext = 0, busyNext = 0, startsBlockedUntil = 0, coldResume = false, refuseResume: string | null = null, workspacePaused: string | null = null, growNeedsStop = false, usedGiB = 0, snapshotListReads = 0;
+  let failNext = 0, limitNext = 0, busyNext = 0, startsBlockedUntil = 0, coldResume = false, refuseResume: string | null = null, stuckResume: string | null = null, workspacePaused: string | null = null, growNeedsStop = false, usedGiB = 0, snapshotListReads = 0;
   const unlisted = new Map<string, { reads: number; operationId: string }>();
   const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
   const ident = (prefix: string) => `${prefix}_${Array.from(randomBytes(26), b => alphabet[b % alphabet.length]).join("")}`;
@@ -173,6 +173,8 @@ export async function startFakeInstaboxApi(options: { now?: () => number; key?: 
     if (action === "suspend" && method === "POST") return lifecycle("suspend", ["running"], () => { settle(m); m.state = "suspended"; m.ready = false; m.leases.clear(); });
     if (action === "resume" && method === "POST") {
       if (refuseResume === m.id) return error(res, 409, "machine_cooldown", { retryAfterSeconds: 300 });
+      // accepted, and nothing happens: the machine stays paused (seen 2026-11-27)
+      if (stuckResume === m.id) return send(res, 202, operation(m, "resume"));
       return lifecycle("resume", ["suspended"], () => { run(m); m.processesPreserved = !coldResume; if (coldResume) m.memory.clear(); m.leases.clear(); });
     }
     if (action === "start" && method === "POST") return lifecycle("start", ["stopped", "suspended", "error"], () => { const fresh = m.state !== "suspended" || coldResume; run(m); m.processesPreserved = !fresh; if (fresh) m.memory.clear(); });
@@ -242,6 +244,7 @@ export async function startFakeInstaboxApi(options: { now?: () => number; key?: 
     coldResume(on = true) { coldResume = on; },
     /** this machine's resumes are refused with a cooldown */
     refuseResume(machineId: string | null) { refuseResume = machineId; },
+    stuckResume(machineId: string | null) { stuckResume = machineId; },
     /** a running machine's disk grow answers grow_needs_stop */
     growNeedsStop(on = true) { growNeedsStop = on; },
     /** a snapshot save answers 202 with a running operation, and the snapshot stays out of every read for this many list reads */
